@@ -1,4 +1,3 @@
-// src/auth.ts
 import type { Request, Response, NextFunction } from 'express'
 import { stelace, userIdFromToken } from './stelace'
 
@@ -19,7 +18,6 @@ export async function auth(req: Request, res: Response, next: NextFunction) {
   if (!userId) return res.status(401).json({ error: 'invalid_token' })
 
   try {
-    // Stelace accepts the call only if the token is valid → this IS the validation
     const user = await stelace<User>(`/users/${userId}`, token)
     cache.set(token, { user, exp: Date.now() + TTL })
     req.user = user; req.token = token
