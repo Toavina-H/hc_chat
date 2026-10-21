@@ -3,7 +3,11 @@ import { z } from 'zod'
 import { stelace } from '../stelace'
 
 const OFFER_TYPE = 'typ_c3YRL1E1Ikh1kfndiIkh'
+const COMPANY_TYPE = 'typ_kvY7dVE1XR01kuTwiXR0' // spontaneous applications target the firm itself
 const TRENDING_DAYS = 30
+
+// Still waiting on the recruiter (not hired, refused, cancelled or a draft)
+const ONGOING_STATUSES = ['new', 'restricted', 'custom', 'pending', 'meeting']
 
 const STATUS_LABELS: Record<string, string> = {
   draft: 'Brouillon',
@@ -68,8 +72,8 @@ export function makeTools(token: string, userId: string) {
       name: 'search_offers',
       description: 'Cherche des offres d’emploi actives sur HappyCab par mots-clés et/ou ville.',
       schema: z.object({
-        keywords: z.string().optional().describe('Métier ou mots-clés, ex: "chauffeur VTC"'),
-        city: z.string().optional().describe('Ville ou code postal, ex: "Agen" ou "47000"'),
+        keywords: z.string().nullish().describe('Métier ou mots-clés, ex: "chauffeur VTC"'),
+        city: z.string().nullish().describe('Ville ou code postal, ex: "Agen" ou "47000"'),
         limit: z.number().int().min(1).max(10).default(5),
       }),
     },
@@ -109,23 +113,28 @@ export function makeTools(token: string, userId: string) {
   const myApplications = tool(
     async ({ limit }) => {
       const res = await stelace<List<any>>(
-        `/transactions?takerId=${userId}&assetTypeId=${OFFER_TYPE}&orderBy=createdDate&order=desc&nbResultsPerPage=${limit}`,
+        `/transactions?takerId=${userId}&assetTypeId=${OFFER_TYPE},${COMPANY_TYPE}&orderBy=createdDate&order=desc&nbResultsPerPage=${limit}`,
         token,
       )
-      return JSON.stringify(res.results.map(t => ({
-        applicationId: t.id,
-        offerId: t.assetId,
-        offerTitle: t.assetSnapshot?.name ?? null,
-        places: (t.assetSnapshot?.locations ?? []).map((l: any) => l.formated ?? l.city),
-        status: t.status,
-        statusLabel: STATUS_LABELS[t.status] ?? t.status,
-        appliedAt: t.createdDate,
-      })))
+      return JSON.stringify(res.results.map(t => {
+        const spontaneous = t.assetTypeId === COMPANY_TYPE
+        return {
+          applicationId: t.id,
+          spontaneous,
+          offerId: spontaneous ? null : t.assetId,
+          offerTitle: spontaneous ? 'Candidature spontanée' : t.assetSnapshot?.name ?? null,
+          company: spontaneous ? t.assetSnapshot?.name ?? null : undefined,
+          places: (t.assetSnapshot?.locations ?? []).map((l: any) => l.formated ?? l.city),
+          statusLabel: STATUS_LABELS[t.status] ?? t.status,
+          ongoing: ONGOING_STATUSES.includes(t.status),
+          appliedAt: t.createdDate,
+        }
+      }))
     },
     {
       name: 'my_applications',
-      description: 'Liste les candidatures de l’utilisateur connecté avec leur statut.',
-      schema: z.object({ limit: z.number().int().min(1).max(20).default(10) }),
+      description: 'Liste les candidatures de l’utilisateur connecté (sur des offres et spontanées), avec leur statut. ongoing=true : candidature en cours, en attente du recruteur.',
+      schema: z.object({ limit: z.number().int().min(1).max(20).default(20) }),
     },
   )
 
