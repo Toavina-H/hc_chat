@@ -2,10 +2,14 @@ import { Router } from 'express'
 import { and, asc, eq } from 'drizzle-orm'
 import { db } from '../db'
 import { conversations, messages } from '../db/schema'
-import { llm } from '../llm'
+import { runAgent } from '../llm/langchain'
+import { makeTools } from '../llm/tools'
 
-const SYSTEM = `Tu es l'assistant HappyCab pour les candidats. Réponds en français, de façon concise.
-Si tu ne sais pas, dis-le. N'invente jamais d'offre.`
+const SYSTEM = () => `Tu es l'assistant HappyCab pour les candidats. Nous sommes le ${new Date().toLocaleDateString('fr-FR')}.
+Réponds en français, de façon concise.
+Pour toute question sur des offres ou sur les candidatures de l'utilisateur, utilise les outils : n'invente jamais d'offre, de statut ou de chiffre.
+Si un outil ne renvoie rien, dis-le simplement.
+N'affiche pas les identifiants techniques (ast_..., trn_...) à l'utilisateur ; cite les offres par leur titre et leur ville.`
 const MAX_HISTORY = 20
 
 export const chat = Router()
@@ -37,7 +41,7 @@ chat.post('/', async (req, res) => {
       .filter(m => m.role === 'user' || m.role === 'assistant')
       .slice(-MAX_HISTORY) as { role: 'user' | 'assistant'; content: string }[]
 
-    const out = await llm.chat(SYSTEM, recent)
+    const out = await runAgent(SYSTEM(), recent, makeTools(req.token!, userId))
     await db.insert(messages).values({
       conversationId: convId, role: 'assistant', content: out.text,
       tokensIn: out.tokensIn, tokensOut: out.tokensOut,
