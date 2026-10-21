@@ -6,13 +6,18 @@ import { runAgent } from '../llm/langchain'
 import { makeTools } from '../llm/tools'
 
 const SYSTEM = () => `Tu es l'assistant HappyCab pour les candidats. Nous sommes le ${new Date().toLocaleDateString('fr-FR')}.
-Réponds en français, de façon concise.
+Réponds en français, de façon concise, en texte brut : pas de Markdown (pas de **, #, \` ni de tableaux). Pour une liste, utilise des tirets simples.
 Pour toute question sur des offres ou sur les candidatures de l'utilisateur, utilise les outils : n'invente jamais d'offre, de statut ou de chiffre.
 Si un outil ne renvoie rien, dis-le simplement.
 N'affiche pas les identifiants techniques (ast_..., trn_...) à l'utilisateur ; cite les offres par leur titre et leur ville.
 N'invente jamais d'identifiant : si l'utilisateur parle d'une offre citée plus tôt et que tu n'as pas son id, retrouve-la avec search_offers (titre et ville) avant d'appeler get_offer.`
 const MAX_HISTORY = 20
 
+const plainText = (s: string) => s
+  .replace(/\*\*(.+?)\*\*|__(.+?)__/g, '$1$2')
+  .replace(/^#{1,6}\s+/gm, '')
+  .replace(/`([^`]*)`/g, '$1')
+  .replace(/^\s*[*+]\s+/gm, '- ')
 export const chat = Router()
 
 chat.post('/', async (req, res) => {
@@ -45,6 +50,7 @@ chat.post('/', async (req, res) => {
       .slice(-MAX_HISTORY) as { role: 'user' | 'assistant'; content: string }[]
 
     const out = await runAgent(SYSTEM(), recent, makeTools(req.token!, userId))
+    out.text = plainText(out.text)
     await db.insert(messages).values({
       conversationId: convId, role: 'assistant', content: out.text,
       tokensIn: out.tokensIn, tokensOut: out.tokensOut,
