@@ -3,10 +3,9 @@ import { z } from 'zod'
 import { stelace } from '../stelace'
 
 const OFFER_TYPE = 'typ_c3YRL1E1Ikh1kfndiIkh'
-const COMPANY_TYPE = 'typ_kvY7dVE1XR01kuTwiXR0' // spontaneous applications target the firm itself
+const COMPANY_TYPE = 'typ_kvY7dVE1XR01kuTwiXR0' // spontaneous applications
 const TRENDING_DAYS = 30
 
-// Still waiting on the recruiter (not hired, refused, cancelled or a draft)
 const ONGOING_STATUSES = ['new', 'restricted', 'custom', 'pending', 'meeting']
 
 const STATUS_LABELS: Record<string, string> = {
@@ -138,5 +137,27 @@ export function makeTools(token: string, userId: string) {
     },
   )
 
-  return [searchOffers, getOffer, trendingOffers, myApplications]
+  // Uses the offer as it was when the user applied, so it works even once the offer is closed
+  const getApplication = tool(
+    async ({ applicationId }) => {
+      const t = await stelace<any>(`/transactions/${encodeURIComponent(applicationId)}`, token)
+      if (t.takerId !== userId) return JSON.stringify({ error: 'not_your_application' })
+      const spontaneous = t.assetTypeId === COMPANY_TYPE
+      return JSON.stringify({
+        applicationId: t.id,
+        spontaneous,
+        statusLabel: STATUS_LABELS[t.status] ?? t.status,
+        ongoing: ONGOING_STATUSES.includes(t.status),
+        appliedAt: t.createdDate,
+        offer: t.assetSnapshot ? compactOffer(t.assetSnapshot) : null,
+      })
+    },
+    {
+      name: 'get_application',
+      description: 'Détail d’une candidature de l’utilisateur et de l’offre telle qu’elle était au moment de postuler (fonctionne même si l’offre est clôturée).',
+      schema: z.object({ applicationId: z.string().regex(/^trn_\w+$/).describe('Id de la candidature, commence par trn_') }),
+    },
+  )
+
+  return [searchOffers, getOffer, trendingOffers, myApplications, getApplication]
 }

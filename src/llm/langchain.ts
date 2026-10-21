@@ -26,12 +26,14 @@ async function makeModel(): Promise<BaseChatModel> {
 const model = await makeModel()   // top-level await: works since package.json has type=module
 console.log(`[llm] provider=${process.env.LLM_PROVIDER ?? 'fake'} model=${process.env.LLM_MODEL ?? '-'}`)
 
+const toLangchain = (m: ChatMessage): BaseMessage =>
+  m.role === 'user' ? new HumanMessage(m.content)
+  : m.role === 'assistant' ? new AIMessage(m.content)
+  : new SystemMessage(`Données obtenues par tes outils au tour précédent (invisibles pour l'utilisateur) :\n${m.content}`)
+
 export const langchainLlm: LlmProvider = {
   async chat(system, messages) {
-    const res = await model.invoke([
-      new SystemMessage(system),
-      ...messages.map(m => (m.role === 'user' ? new HumanMessage(m.content) : new AIMessage(m.content))),
-    ])
+    const res = await model.invoke([new SystemMessage(system), ...messages.map(toLangchain)])
     return {
       text: typeof res.content === 'string' ? res.content : JSON.stringify(res.content),
       tokensIn: res.usage_metadata?.input_tokens ?? 0,
@@ -41,21 +43,19 @@ export const langchainLlm: LlmProvider = {
 } 
 
 const MAX_STEPS = 5
+type ToolCall = { name: string; args: unknown; result: string }
 const contentText = (c: unknown) => (typeof c === 'string' ? c : JSON.stringify(c))
 
 export async function runAgent(system: string, messages: ChatMessage[], tools: StructuredToolInterface[]) {
   if (!model.bindTools) {                                  // fake model: no tool support
     const r = await langchainLlm.chat(system, messages)
-    return { ...r, toolCalls: [] as { name: string; args: unknown }[] }
+    return { ...r, toolCalls: [] as ToolCall[] }
   }
 
   const bound = model.bindTools(tools)
-  const convo: BaseMessage[] = [
-    new SystemMessage(system),
-    ...messages.map(m => (m.role === 'user' ? new HumanMessage(m.content) : new AIMessage(m.content))),
-  ]
+  const convo: BaseMessage[] = [new SystemMessage(system), ...messages.map(toLangchain)]
   let tokensIn = 0, tokensOut = 0
-  const toolCalls: { name: string; args: unknown }[] = []
+  const toolCalls: ToolCall[] = []
 
   for (let step = 0; step < MAX_STEPS; step++) {
     const ai = await bound.invoke(convo)
@@ -68,7 +68,6 @@ export async function runAgent(system: string, messages: ChatMessage[], tools: S
     }
 
     for (const call of ai.tool_calls) { // run each requested tool
-      toolCalls.push({ name: call.name, args: call.args })
       const t = tools.find(t => t.name === call.name)
       let result: string
       try {
@@ -76,6 +75,7 @@ export async function runAgent(system: string, messages: ChatMessage[], tools: S
       } catch (e: any) {
         result = JSON.stringify({ error: 'tool_failed', detail: e?.message })
       }
+      toolCalls.push({ name: call.name, args: call.args, result })
       convo.push(new ToolMessage({ content: result, tool_call_id: call.id! }))
     }
   }
