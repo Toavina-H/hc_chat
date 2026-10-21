@@ -5,7 +5,6 @@ import { stelace } from '../stelace'
 const OFFER_TYPE = 'typ_c3YRL1E1Ikh1kfndiIkh'
 const TRENDING_DAYS = 30
 
-// Same buckets as hc_mobile/src/helpers/applications.ts (restricted/custom shown as received)
 const STATUS_LABELS: Record<string, string> = {
   draft: 'Brouillon',
   new: 'Candidature envoyée',
@@ -29,7 +28,7 @@ const publishedAt = (a: any): string => {
   return typeof p === 'string' ? p : a.createdDate
 }
 
-// Keep only what the AI needs: fewer tokens, less personal data sent out
+// Only this for fewer token consumption
 function compactOffer(a: any) {
   return {
     id: a.id,
@@ -50,17 +49,19 @@ async function activeOffers(token: string) {
   return res.results.filter(a => a.active)
 }
 
-// ---- tools, created per request so they use THIS user's token ----
 export function makeTools(token: string, userId: string) {
   const searchOffers = tool(
     async ({ keywords, city, limit }) => {
       const offers = await activeOffers(token)
-      const k = norm(keywords)
+      
+      // Every word must appear, in any order
+      const words = norm(keywords).split(/[^a-z0-9]+/).filter(w => w.length > 1)
       const c = norm(city)
-      const hits = offers.filter(a =>
-        (!k || norm(`${a.name} ${a.description} ${JSON.stringify(a.customAttributes)}`).includes(k)) &&
-        (!c || (a.locations ?? []).some((l: any) => norm(`${l.city} ${l.formated} ${l.postcode}`).includes(c))),
-      )
+      const hits = offers.filter(a => {
+        const text = norm(`${a.name} ${a.description ?? ''} ${JSON.stringify(a.customAttributes ?? {})}`)
+        return words.every(w => text.includes(w)) &&
+          (!c || (a.locations ?? []).some((l: any) => norm(`${l.city} ${l.formated} ${l.postcode}`).includes(c)))
+      })
       return JSON.stringify({ count: hits.length, offers: hits.slice(0, limit).map(compactOffer) })
     },
     {

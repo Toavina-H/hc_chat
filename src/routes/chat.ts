@@ -9,7 +9,8 @@ const SYSTEM = () => `Tu es l'assistant HappyCab pour les candidats. Nous sommes
 Réponds en français, de façon concise.
 Pour toute question sur des offres ou sur les candidatures de l'utilisateur, utilise les outils : n'invente jamais d'offre, de statut ou de chiffre.
 Si un outil ne renvoie rien, dis-le simplement.
-N'affiche pas les identifiants techniques (ast_..., trn_...) à l'utilisateur ; cite les offres par leur titre et leur ville.`
+N'affiche pas les identifiants techniques (ast_..., trn_...) à l'utilisateur ; cite les offres par leur titre et leur ville.
+N'invente jamais d'identifiant : si l'utilisateur parle d'une offre citée plus tôt et que tu n'as pas son id, retrouve-la avec search_offers (titre et ville) avant d'appeler get_offer.`
 const MAX_HISTORY = 20
 
 export const chat = Router()
@@ -18,7 +19,9 @@ chat.post('/', async (req, res) => {
   try {
     const userId = req.user!.id
     const text = String(req.body?.message ?? '').trim()
+    
     if (!text) return res.status(400).json({ error: 'empty_message' })
+
     if (text.length > 2000) return res.status(400).json({ error: 'message_too_long' })
 
     let convId: string | undefined = req.body?.conversationId
