@@ -15,6 +15,13 @@
       "when": 1792208781498,
       "tag": "0001_init",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1792842873325,
+      "tag": "0002_interview_open_to_all",
+      "breakpoints": true
     }
   ]
 }
