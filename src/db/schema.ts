@@ -37,6 +37,7 @@
     phase: phaseEnum('phase').notNull().default('intro'),
     questionIndex: integer('question_index').notNull().default(0),
     maxQuestions: integer('max_questions').notNull().default(6),
+    context: jsonb('context').$type<Record<string, unknown>>(), // offer + redacted resume, frozen at start
     startedAt: createdAt(),
     endedAt: timestamp('ended_at', { withTimezone: true }),
   }, t => [index('interview_sessions_started_idx').on(t.startedAt)])
@@ -50,6 +51,8 @@
     improvements: jsonb('improvements').$type<string[]>().notNull(),
     perQuestion: jsonb('per_question')
       .$type<{ question: string; feedback: string; betterAnswer?: string }[]>(),
+    tokensIn: integer('tokens_in'),   // evaluation call, the biggest of the interview
+    tokensOut: integer('tokens_out'),
     createdAt: createdAt(),
   })
 

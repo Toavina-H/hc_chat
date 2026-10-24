@@ -4,10 +4,9 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import type { StructuredToolInterface } from '@langchain/core/tools'
 import type { ChatMessage, LlmProvider } from './types'
 
-async function makeModel(): Promise<BaseChatModel> {
+async function makeModel(temperature = 0.3): Promise<BaseChatModel> {
   const provider = process.env.LLM_PROVIDER ?? 'fake'
   const model = process.env.LLM_MODEL!
-  const temperature = 0.3
 
   switch (provider) {
     case 'groq': {
@@ -23,7 +22,8 @@ async function makeModel(): Promise<BaseChatModel> {
   }
 }
 
-const model = await makeModel()   // top-level await: works since package.json has type=module
+export const model = await makeModel()   // top-level await: works since package.json has type=module
+export const evaluatorModel = await makeModel(0) // same interview → same scores
 console.log(`[llm] provider=${process.env.LLM_PROVIDER ?? 'fake'} model=${process.env.LLM_MODEL ?? '-'}`)
 
 const toLangchain = (m: ChatMessage): BaseMessage =>

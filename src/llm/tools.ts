@@ -2,7 +2,7 @@ import { tool } from '@langchain/core/tools'
 import { z } from 'zod'
 import { stelace } from '../stelace'
 
-const OFFER_TYPE = 'typ_c3YRL1E1Ikh1kfndiIkh'
+export const OFFER_TYPE = 'typ_c3YRL1E1Ikh1kfndiIkh'
 const COMPANY_TYPE = 'typ_kvY7dVE1XR01kuTwiXR0' // spontaneous applications
 const TRENDING_DAYS = 30
 
@@ -32,7 +32,7 @@ const publishedAt = (a: any): string => {
 }
 
 // Only this for fewer token consumption
-function compactOffer(a: any) {
+export function compactOffer(a: any) {
   return {
     id: a.id,
     title: a.name,
