@@ -15,7 +15,9 @@ async function makeModel(temperature = 0.3): Promise<BaseChatModel> {
     }
     case 'openai': {
       const { ChatOpenAI } = await import('@langchain/openai')
-      return new ChatOpenAI({ apiKey: process.env.OPENAI_API_KEY, model, temperature })
+      // reasoning models (gpt-5, o-series) only accept the default temperature
+      const fixedTemperature = /^(gpt-5|o\d)/.test(model)
+      return new ChatOpenAI({ apiKey: process.env.OPENAI_API_KEY, model, ...(!fixedTemperature && { temperature }) })
     }
     default:
       return new FakeListChatModel({ responses: ['(fake) Bonjour, je suis l’assistant HappyCab.'] })
