@@ -1,4 +1,4 @@
-  import { Router } from 'express'
+import { Router, type Request, type Response } from 'express'
 import { and, asc, desc, eq, sql } from 'drizzle-orm'
 import { db } from '../db'
 import { conversations, interviewReports, interviewSessions, messages } from '../db/schema'
@@ -8,6 +8,7 @@ import { loadResume } from '../interview/resume'
 import { interviewerSystem, type InterviewContext } from '../interview/prompts'
 import { OFFER_TYPE, compactOffer } from '../llm/tools'
 import { evaluate, nextQuestion } from '../llm/interview'
+import { attachSideband, createCall, endVoiceCall, hangUp, voiceSession, VOICE_MAX_MINUTES } from '../interview/voice'
 import type { ChatMessage } from '../llm/types'
 
 const TOTAL_QUESTIONS = 6
@@ -48,6 +49,42 @@ async function finishInterview(s: Session) {
   return existing
 }
 
+// Quota, then the offer: null when an error response was already sent
+async function prepareInterview(req: Request, res: Response): Promise<InterviewContext | null> {
+  const userId = req.user!.id, token = req.token!
+  const offerId = String(req.body?.offerId ?? '')
+  if (!offerId.startsWith('ast_')) { res.status(400).json({ error: 'invalid_offer_id' }); return null }
+
+  const quota = await getQuota(userId)
+  if (quota.remaining === 0) {
+    res.status(429).json({ error: 'weekly_limit_reached', nextAvailableAt: quota.nextAvailableAt })
+    return null
+  }
+
+  const asset = await stelace<any>(`/assets/${offerId}`, token)
+    .catch(e => { if (e.status === 404 || e.status === 403) return null; throw e })
+  if (!asset || asset.assetTypeId !== OFFER_TYPE || !asset.active) {
+    res.status(404).json({ error: 'offer_not_available' })
+    return null
+  }
+
+  return { offer: compactOffer(asset), resume: await loadResume(userId, token) }
+}
+
+// one start at a time per user, then re-count: two parallel starts can't both take the last slot
+async function createSession(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0], userId: string, offerId: string, context: InterviewContext,
+) {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${userId}))`)
+  if ((await getQuota(userId, tx)).remaining === 0) return null
+  const [conv] = await tx.insert(conversations).values({ stelaceUserId: userId, mode: 'interview' }).returning()
+  const [s] = await tx.insert(interviewSessions).values({
+    conversationId: conv.id, stelaceOfferId: offerId, phase: 'questions',
+    questionIndex: 1, maxQuestions: TOTAL_QUESTIONS, context,
+  }).returning()
+  return s
+}
+
 // ---- routes ----
 interviews.get('/quota', async (req, res) => {
   try { res.json(await getQuota(req.user!.id)) }
@@ -57,38 +94,18 @@ interviews.get('/quota', async (req, res) => {
 // start an interview
 interviews.post('/', async (req, res) => {
   try {
-    const userId = req.user!.id, token = req.token!
-    const offerId = String(req.body?.offerId ?? '')
-    if (!offerId.startsWith('ast_')) return res.status(400).json({ error: 'invalid_offer_id' })
-
-    const quota = await getQuota(userId)
-    if (quota.remaining === 0) {
-      return res.status(429).json({ error: 'weekly_limit_reached', nextAvailableAt: quota.nextAvailableAt })
-    }
-
-    const asset = await stelace<any>(`/assets/${offerId}`, token)
-      .catch(e => { if (e.status === 404 || e.status === 403) return null; throw e })
-    if (!asset || asset.assetTypeId !== OFFER_TYPE || !asset.active) {
-      return res.status(404).json({ error: 'offer_not_available' })
-    }
-
-    const context: InterviewContext = { offer: compactOffer(asset), resume: await loadResume(userId, token) }
+    const userId = req.user!.id
+    const context = await prepareInterview(req, res)
+    if (!context) return
 
     // ask the AI BEFORE writing anything: if it fails, no quota is consumed
     const q = await nextQuestion(interviewerSystem(context, 1, TOTAL_QUESTIONS), [])
 
     const session = await db.transaction(async tx => {
-      // one start at a time per user, then re-count: two parallel starts can't both take the last slot
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${userId}))`)
-      if ((await getQuota(userId, tx)).remaining === 0) return null
-
-      const [conv] = await tx.insert(conversations).values({ stelaceUserId: userId, mode: 'interview' }).returning()
-      const [s] = await tx.insert(interviewSessions).values({
-        conversationId: conv.id, stelaceOfferId: offerId, phase: 'questions',
-        questionIndex: 1, maxQuestions: TOTAL_QUESTIONS, context,
-      }).returning()
+      const s = await createSession(tx, userId, String(req.body.offerId), context)
+      if (!s) return null
       await tx.insert(messages).values({
-        conversationId: conv.id, role: 'assistant', content: q.text, tokensIn: q.tokensIn, tokensOut: q.tokensOut,
+        conversationId: s.conversationId, role: 'assistant', content: q.text, tokensIn: q.tokensIn, tokensOut: q.tokensOut,
         createdAt: new Date(), // Node's clock like every later message, not Postgres' now(): keeps the order
       })
       return s
@@ -101,6 +118,34 @@ interviews.post('/', async (req, res) => {
     })
   } catch (e) {
     console.error('[interviews/start]', e)
+    res.status(500).json({ error: 'interview_start_failed' })
+  }
+})
+
+// start a live voice interview: the app sends its WebRTC offer and gets OpenAI's answer back
+interviews.post('/voice', async (req, res) => {
+  try {
+    const userId = req.user!.id
+    const sdp = String(req.body?.sdp ?? '')
+    if (!sdp.startsWith('v=')) return res.status(400).json({ error: 'invalid_sdp' })
+    const context = await prepareInterview(req, res)
+    if (!context) return
+
+    // the call is created BEFORE writing anything: if it fails, no quota is consumed
+    const call = await createCall(sdp, voiceSession(context, TOTAL_QUESTIONS), userId)
+    const session = await db.transaction(tx => createSession(tx, userId, String(req.body.offerId), context))
+    if (!session) {
+      await hangUp(call.callId)
+      return res.status(429).json({ error: 'weekly_limit_reached' })
+    }
+    attachSideband(session.id, session.conversationId, call.callId)
+
+    res.status(201).json({
+      sessionId: session.id, sdp: call.sdp, total: TOTAL_QUESTIONS, maxMinutes: VOICE_MAX_MINUTES,
+      resumeUsed: context.resume.available,
+    })
+  } catch (e) {
+    console.error('[interviews/voice]', e)
     res.status(500).json({ error: 'interview_start_failed' })
   }
 })
@@ -175,10 +220,12 @@ interviews.post('/:id/answer', async (req, res) => {
 // get the report (retries evaluation if it failed the first time)
 interviews.get('/:id/report', async (req, res) => {
   try {
-    const s = await ownedSession(req.params.id, req.user!.id)
+    let s = await ownedSession(req.params.id, req.user!.id)
     if (!s) return res.status(404).json({ error: 'interview_not_found' })
     const [existing] = await db.select().from(interviewReports).where(eq(interviewReports.sessionId, s.id))
     if (existing) return res.json(existing)
+    // voice call the app already left: end it, its last transcripts are saved before we read the phase
+    if (s.phase === 'questions' && await endVoiceCall(s.id)) s = (await ownedSession(s.id, req.user!.id))!
     if (s.phase === 'feedback') return res.json(await finishInterview(s))
     res.status(409).json({ error: 'interview_not_finished' })
   } catch (e) {
