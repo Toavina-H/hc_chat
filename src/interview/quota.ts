@@ -2,7 +2,7 @@ import { and, asc, eq, gte } from 'drizzle-orm'
 import { db } from '../db'
 import { conversations, interviewSessions } from '../db/schema'
 
-export const WEEKLY_LIMIT = 1000 // temporarily lifted (was 3)
+export const WEEKLY_LIMIT = 3
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 
 // `db` or a transaction: start re-checks the quota inside its transaction
