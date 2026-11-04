@@ -1,0 +1,8 @@
+{
+  "$schema": "https://railway.com/railway.schema.json",
+  "deploy": {
+    "startCommand": "npm start",
+    "preDeployCommand": "npm run db:migrate",
+    "healthcheckPath": "/health"
+  }
+}
