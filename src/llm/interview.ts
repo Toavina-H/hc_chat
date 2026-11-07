@@ -1,29 +1,8 @@
 import { z } from 'zod'
-import { SystemMessage, HumanMessage, AIMessage, type AIMessageChunk } from '@langchain/core/messages'
-import { model, evaluatorModel } from './langchain'
+import { SystemMessage, HumanMessage, type AIMessageChunk } from '@langchain/core/messages'
+import { evaluatorModel } from './langchain'
 import { EVALUATOR_SYSTEM } from '../interview/prompts'
 import type { ChatMessage } from './types'
-
-const text = (c: unknown) => (typeof c === 'string' ? c : JSON.stringify(c))
-
-// Reasoning models (Qwen, DeepSeek…) prefix their reply with <think>…</think>: never shown, never spoken
-const spoken = (s: string) => s.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim()
-
-export async function nextQuestion(system: string, transcript: ChatMessage[]) {
-  const msgs = [
-    new SystemMessage(system),
-    ...transcript.map(m => (m.role === 'user' ? new HumanMessage(m.content) : new AIMessage(m.content))),
-  ]
-  if (transcript.length === 0) msgs.push(new HumanMessage('(Le candidat est prêt. Commence l’entretien.)'))
-  const res = await model.invoke(msgs)
-  const question = spoken(text(res.content))
-  if (!question) throw new Error('empty_question') // thrown before anything is saved: the app can retry
-  return {
-    text: question,
-    tokensIn: res.usage_metadata?.input_tokens ?? 0,
-    tokensOut: res.usage_metadata?.output_tokens ?? 0,
-  }
-}
 
 // coerce: a "4" from the model is accepted as 4 instead of failing the whole report
 const score = z.coerce.number().int().min(1).max(5)

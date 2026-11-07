@@ -5,9 +5,9 @@ import { conversations, interviewReports, interviewSessions, messages } from '..
 import { stelace } from '../stelace'
 import { getQuota } from '../interview/quota'
 import { loadResume } from '../interview/resume'
-import { interviewerSystem, type InterviewContext } from '../interview/prompts'
+import type { InterviewContext } from '../interview/prompts'
 import { OFFER_TYPE, compactOffer } from '../llm/tools'
-import { evaluate, nextQuestion } from '../llm/interview'
+import { evaluate } from '../llm/interview'
 import { attachSideband, createCall, endVoiceCall, hangUp, voiceSession, VOICE_MAX_MINUTES } from '../interview/voice'
 import type { ChatMessage } from '../llm/types'
 
@@ -33,10 +33,7 @@ async function ownedSession(sessionId: string, userId: string) {
   return row?.s ?? null
 }
 
-// Messages written in one transaction share the same now(): explicit times keep them in order
-const timestamps = (n: number) => { const t = Date.now(); return Array.from({ length: n }, (_, i) => new Date(t + i)) }
-
-// Safe to run twice (answer + report retry at the same time): only one report is kept
+// Safe to run twice (two report requests at the same time): only one report is kept
 async function finishInterview(s: Session) {
   const ctx = s.context as InterviewContext
   const { report, tokensIn, tokensOut } = await evaluate(String(ctx.offer.title ?? ''), await loadTranscript(s.conversationId))
@@ -91,37 +88,6 @@ interviews.get('/quota', async (req, res) => {
   catch (e) { console.error('[interviews/quota]', e); res.status(500).json({ error: 'quota_failed' }) }
 })
 
-// start an interview
-interviews.post('/', async (req, res) => {
-  try {
-    const userId = req.user!.id
-    const context = await prepareInterview(req, res)
-    if (!context) return
-
-    // ask the AI BEFORE writing anything: if it fails, no quota is consumed
-    const q = await nextQuestion(interviewerSystem(context, 1, TOTAL_QUESTIONS), [])
-
-    const session = await db.transaction(async tx => {
-      const s = await createSession(tx, userId, String(req.body.offerId), context)
-      if (!s) return null
-      await tx.insert(messages).values({
-        conversationId: s.conversationId, role: 'assistant', content: q.text, tokensIn: q.tokensIn, tokensOut: q.tokensOut,
-        createdAt: new Date(), // Node's clock like every later message, not Postgres' now(): keeps the order
-      })
-      return s
-    })
-    if (!session) return res.status(429).json({ error: 'weekly_limit_reached' })
-
-    res.status(201).json({
-      sessionId: session.id, question: q.text, index: 1, total: TOTAL_QUESTIONS,
-      resumeUsed: context.resume.available,
-    })
-  } catch (e) {
-    console.error('[interviews/start]', e)
-    res.status(500).json({ error: 'interview_start_failed' })
-  }
-})
-
 // start a live voice interview: the app sends its WebRTC offer and gets OpenAI's answer back
 interviews.post('/voice', async (req, res) => {
   try {
@@ -147,73 +113,6 @@ interviews.post('/voice', async (req, res) => {
   } catch (e) {
     console.error('[interviews/voice]', e)
     res.status(500).json({ error: 'interview_start_failed' })
-  }
-})
-
-// answer the current question
-interviews.post('/:id/answer', async (req, res) => {
-  try {
-    const s = await ownedSession(req.params.id, req.user!.id)
-    if (!s) return res.status(404).json({ error: 'interview_not_found' })
-    if (s.phase !== 'questions') return res.status(409).json({ error: 'interview_finished' })
-
-    const answer = String(req.body?.answer ?? '').trim()
-    if (!answer) return res.status(400).json({ error: 'empty_answer' })
-    if (answer.length > 4000) return res.status(400).json({ error: 'answer_too_long' })
-
-    // Optional `index` = the question being answered: a resend after a lost response is refused, not taken
-    // as the answer to the next question
-    const sentIndex = req.body?.index
-    if (sentIndex != null && !Number.isInteger(sentIndex)) return res.status(400).json({ error: 'invalid_index' })
-    if (sentIndex != null && sentIndex !== s.questionIndex) {
-      return res.status(409).json({ error: 'already_answered', index: s.questionIndex })
-    }
-
-    const isLast = s.questionIndex >= s.maxQuestions
-    const index = s.questionIndex + 1
-
-    // ask the AI BEFORE writing anything: if it fails, the app can resend the same answer
-    const q = isLast ? null : await nextQuestion(
-      interviewerSystem(s.context as InterviewContext, index, s.maxQuestions),
-      [...await loadTranscript(s.conversationId), { role: 'user', content: answer }],
-    )
-
-    // Only moves on if nobody else answered this question meanwhile (double tap, network retry)
-    const claimed = await db.transaction(async tx => {
-      const [row] = await tx.update(interviewSessions)
-        .set(isLast ? { phase: 'feedback' } : { questionIndex: index })
-        .where(and(
-          eq(interviewSessions.id, s.id),
-          eq(interviewSessions.phase, 'questions'),
-          eq(interviewSessions.questionIndex, s.questionIndex),
-        ))
-        .returning({ id: interviewSessions.id })
-      if (!row) return false
-
-      const [tAnswer, tQuestion] = timestamps(2)
-      await tx.insert(messages).values([
-        { conversationId: s.conversationId, role: 'user', content: answer, createdAt: tAnswer },
-        ...(q ? [{
-          conversationId: s.conversationId, role: 'assistant' as const, content: q.text, createdAt: tQuestion,
-          tokensIn: q.tokensIn, tokensOut: q.tokensOut,
-        }] : []),
-      ])
-      return true
-    })
-    if (!claimed) return res.status(409).json({ error: 'already_answered' })
-
-    if (q) return res.json({ done: false, question: q.text, index, total: s.maxQuestions })
-
-    // last answer: evaluate. If it fails, the interview stays in "feedback" and GET /:id/report retries
-    try {
-      res.json({ done: true, report: await finishInterview({ ...s, phase: 'feedback' }) })
-    } catch (e) {
-      console.error('[interviews/evaluate]', e)
-      res.status(502).json({ error: 'evaluation_failed', done: true })
-    }
-  } catch (e) {
-    console.error('[interviews/answer]', e)
-    res.status(500).json({ error: 'interview_answer_failed' })
   }
 })
 
