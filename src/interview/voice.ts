@@ -51,14 +51,28 @@ export const hangUp = (callId: string) => openai.realtime.calls.hangup(callId).c
 
 // Calls running in this process. OpenAI may take a while to notice the app left, so the report route
 // ends the call itself instead of answering "not finished"
-const liveCalls = new Map<string, { hangUp: () => void; ended: Promise<void> }>()
+const liveCalls = new Map<string, { hangUp: () => void; close: () => void; ended: Promise<void> }>()
+
+const settles = (p: Promise<void>, ms: number) =>
+  Promise.race([p.then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), ms))])
+
+// A call is over: evaluate it if the candidate answered at least once, otherwise there is nothing to evaluate
+export async function settleSession(sessionId: string, conversationId: string) {
+  const [{ answers }] = await db.select({ answers: sql<number>`count(*)::int` }).from(messages)
+    .where(and(eq(messages.conversationId, conversationId), eq(messages.role, 'user')))
+  await db.update(interviewSessions)
+    .set(answers > 0 ? { phase: 'feedback' } : { phase: 'done', endedAt: sql`now()` })
+    .where(and(eq(interviewSessions.id, sessionId), eq(interviewSessions.phase, 'questions')))
+}
 
 // true if the call was live here: the session's phase is up to date once this resolves
 export async function endVoiceCall(sessionId: string) {
   const call = liveCalls.get(sessionId)
   if (!call) return false
   call.hangUp()
-  await Promise.race([call.ended, new Promise(resolve => setTimeout(resolve, 5_000))])
+  // OpenAI closes our listener once the call is over, after the last transcripts. When the phone vanished
+  // (network cut) it may never do so: close the listener ourselves, which settles the session
+  if (!await settles(call.ended, 3_000)) { call.close(); await settles(call.ended, 3_000) }
   return true
 }
 
@@ -68,7 +82,6 @@ export function attachSideband(sessionId: string, conversationId: string, callId
   const rt = new OpenAIRealtimeWS({ callID: callId }, openai)
   const startedAt = Date.now()
   const order = new Map<string, number>() // item id → position in the conversation
-  let answers = 0
   // DB writes one after the other: the final phase update must come after every transcript
   let queue: Promise<unknown> = Promise.resolve()
   const enqueue = (fn: () => Promise<unknown>) => { queue = queue.then(fn).catch(e => console.error('[voice/sideband]', sessionId, e)) }
@@ -78,21 +91,27 @@ export function attachSideband(sessionId: string, conversationId: string, callId
   const save = (itemId: string, role: 'user' | 'assistant', content: string) => {
     const text = content.trim()
     if (!text) return
-    if (role === 'user') answers++
     const at = new Date(startedAt + (order.get(itemId) ?? order.size))
+    console.log('[voice]', sessionId.slice(0, 8), role === 'user' ? 'candidate' : 'recruiter', `${text.length} chars`)
     enqueue(() => db.insert(messages).values({ conversationId, role, content: text, createdAt: at }))
   }
 
   let markEnded = () => {}
-  liveCalls.set(sessionId, { hangUp: () => hangUp(callId), ended: new Promise(resolve => { markEnded = resolve }) })
+  const close = () => rt.socket.terminate() // fires 'close' at once, even if OpenAI no longer answers
+  liveCalls.set(sessionId, { hangUp: () => hangUp(callId), close, ended: new Promise(resolve => { markEnded = resolve }) })
 
   const timers: NodeJS.Timeout[] = []
   const later = (ms: number, fn: () => void) => timers.push(setTimeout(fn, ms))
+  // hang up, then close the listener if OpenAI didn't (timers are cleared once it closes)
+  const forceEnd = () => { hangUp(callId); later(5_000, close) }
 
-  rt.socket.on('open', () => rt.send({ type: 'response.create' })) // the recruiter greets first
+  rt.socket.on('open', () => { // the recruiter greets first
+    console.log('[voice]', sessionId.slice(0, 8), 'listener open')
+    rt.send({ type: 'response.create' })
+  })
   later(VOICE_MAX_MINUTES * 60_000, () => {
     rt.send({ type: 'response.create', response: { instructions: VOICE_WRAP_UP } })
-    later(WRAP_UP_GRACE_MS, () => hangUp(callId))
+    later(WRAP_UP_GRACE_MS, forceEnd)
   })
 
   rt.on('conversation.item.added', e => { if (!order.has(e.item.id!)) order.set(e.item.id!, order.size) })
@@ -100,17 +119,17 @@ export function attachSideband(sessionId: string, conversationId: string, callId
   rt.on('response.output_audio_transcript.done', e => save(e.item_id, 'assistant', e.transcript))
   rt.on('response.function_call_arguments.done', e => {
     // the app hangs up once the goodbye is played; this is the fallback if it doesn't
-    if (e.name === 'end_interview') later(END_GRACE_MS, () => hangUp(callId))
+    if (e.name === 'end_interview') later(END_GRACE_MS, forceEnd)
   })
   rt.on('error', e => console.error('[voice/sideband]', sessionId, e.message))
+  rt.on('conversation.item.input_audio_transcription.failed', e =>
+    console.error('[voice/sideband]', sessionId, 'transcription failed:', e.error?.message))
 
-  rt.socket.on('close', () => {
+  rt.socket.on('close', code => {
+    console.log('[voice]', sessionId.slice(0, 8), 'listener closed', code)
     timers.forEach(clearTimeout)
     hangUp(callId) // the listener died while the call goes on: no transcript, no time limit, so end it
-    // no answer at all: nothing to evaluate
-    enqueue(() => db.update(interviewSessions)
-      .set(answers > 0 ? { phase: 'feedback' } : { phase: 'done', endedAt: sql`now()` })
-      .where(and(eq(interviewSessions.id, sessionId), eq(interviewSessions.phase, 'questions'))))
+    enqueue(() => settleSession(sessionId, conversationId)) // queued after every transcript write
     enqueue(async () => { liveCalls.delete(sessionId); markEnded() })
   })
 }

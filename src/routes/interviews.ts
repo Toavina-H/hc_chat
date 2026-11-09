@@ -8,7 +8,7 @@ import { loadResume } from '../interview/resume'
 import type { InterviewContext } from '../interview/prompts'
 import { OFFER_TYPE, compactOffer } from '../llm/tools'
 import { evaluate } from '../llm/interview'
-import { attachSideband, createCall, endVoiceCall, hangUp, voiceSession, VOICE_MAX_MINUTES } from '../interview/voice'
+import { attachSideband, createCall, endVoiceCall, hangUp, settleSession, voiceSession, VOICE_MAX_MINUTES } from '../interview/voice'
 import type { ChatMessage } from '../llm/types'
 
 const TOTAL_QUESTIONS = 6
@@ -123,9 +123,17 @@ interviews.get('/:id/report', async (req, res) => {
     if (!s) return res.status(404).json({ error: 'interview_not_found' })
     const [existing] = await db.select().from(interviewReports).where(eq(interviewReports.sessionId, s.id))
     if (existing) return res.json(existing)
-    // voice call the app already left: end it, its last transcripts are saved before we read the phase
-    if (s.phase === 'questions' && await endVoiceCall(s.id)) s = (await ownedSession(s.id, req.user!.id))!
+    if (s.phase === 'questions') {
+      // live here: the app already left, end the call (its last transcripts are saved before the phase moves on).
+      // Not live here: the service restarted during the call and nothing will close it, settle it from what was
+      // saved (one instance only: a call can't be live in another process)
+      if (!await endVoiceCall(s.id)) await settleSession(s.id, s.conversationId)
+      s = (await ownedSession(s.id, req.user!.id))!
+    }
     if (s.phase === 'feedback') return res.json(await finishInterview(s))
+    // still ending: the app offers to retry
+    if (s.phase === 'questions') return res.status(503).json({ error: 'report_not_ready' })
+    // done without a report: the candidate never answered
     res.status(409).json({ error: 'interview_not_finished' })
   } catch (e) {
     console.error('[interviews/report]', e)
