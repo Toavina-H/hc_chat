@@ -32,10 +32,11 @@ const publishedAt = (a: any): string => {
 }
 
 // Only this for fewer token consumption
-export function compactOffer(a: any) {
+export function compactOffer(a: any, contracts: Record<string, string> = {}) {
   return {
     id: a.id,
     title: a.name,
+    contract: contracts[a.categoryId] ?? null,
     description: a.description ? String(a.description).slice(0, 800) : null,
     places: (a.locations ?? []).map((l: any) => l.formated ?? l.city),
     publishedAt: publishedAt(a),
@@ -44,34 +45,53 @@ export function compactOffer(a: any) {
   }
 }
 
+// Published offers (active and validated), like the website. Prod has ~230 of them among 11 000+
+// offers, so the 100 newest offers alone missed most of them.
 async function activeOffers(token: string) {
-  const res = await stelace<List<any>>(
-    `/assets?assetTypeId=${OFFER_TYPE}&orderBy=createdDate&order=desc&nbResultsPerPage=100`,
-    token,
-  )
-  return res.results.filter(a => a.active)
+  const offers: any[] = []
+  for (let page = 1; ; page++) {
+    const res = await stelace<List<any> & { nbPages: number }>(
+      `/assets?assetTypeId=${OFFER_TYPE}&active=true&validated=true&orderBy=createdDate&order=desc&nbResultsPerPage=100&page=${page}`,
+      token,
+    )
+    offers.push(...res.results)
+    if (page >= res.nbPages) break
+  }
+  return offers
+}
+
+// The contract type (CDI, CDD, Stage…) is the offer's category. Names rarely change: fetched once.
+let contractNames: Promise<Record<string, string>> | null = null
+function contracts(token: string) {
+  contractNames ??= stelace<any[]>('/categories', token)
+    .then(cs => Object.fromEntries(cs.map(c => [c.id, c.name])))
+    .catch(e => { contractNames = null; throw e })
+  return contractNames
 }
 
 export function makeTools(token: string, userId: string) {
   const searchOffers = tool(
-    async ({ keywords, city, limit }) => {
-      const offers = await activeOffers(token)
-      
+    async ({ keywords, contract, city, limit }) => {
+      const [offers, names] = await Promise.all([activeOffers(token), contracts(token)])
+
       // Every word must appear, in any order
       const words = norm(keywords).split(/[^a-z0-9]+/).filter(w => w.length > 1)
       const c = norm(city)
+      const k = norm(contract)
       const hits = offers.filter(a => {
+        if (k && norm(names[a.categoryId]) !== k) return false
         const text = norm(`${a.name} ${a.description ?? ''} ${JSON.stringify(a.customAttributes ?? {})}`)
         return words.every(w => text.includes(w)) &&
           (!c || (a.locations ?? []).some((l: any) => norm(`${l.city} ${l.formated} ${l.postcode}`).includes(c)))
       })
-      return JSON.stringify({ count: hits.length, offers: hits.slice(0, limit).map(compactOffer) })
+      return JSON.stringify({ count: hits.length, offers: hits.slice(0, limit).map(a => compactOffer(a, names)) })
     },
     {
       name: 'search_offers',
-      description: 'Cherche des offres d’emploi actives sur HappyCab par mots-clés et/ou ville.',
+      description: 'Cherche des offres d’emploi actives sur HappyCab par mots-clés, type de contrat et/ou ville.',
       schema: z.object({
-        keywords: z.string().nullish().describe('Métier ou mots-clés, ex: "chauffeur VTC"'),
+        keywords: z.string().nullish().describe('Métier ou mots-clés, sans le type de contrat, ex: "chauffeur VTC"'),
+        contract: z.string().nullish().describe('Type de contrat : CDI, CDD, Stage, Alternance, Apprentissage, Contrat Pro, Intérim ou Freelance'),
         city: z.string().nullish().describe('Ville ou code postal, ex: "Agen" ou "47000"'),
         limit: z.number().int().min(1).max(10).default(5),
       }),
@@ -80,9 +100,9 @@ export function makeTools(token: string, userId: string) {
 
   const getOffer = tool(
     async ({ offerId }) => {
-      const a = await stelace<any>(`/assets/${offerId}`, token)
+      const [a, names] = await Promise.all([stelace<any>(`/assets/${offerId}`, token), contracts(token)])
       if (a.assetTypeId !== OFFER_TYPE) return JSON.stringify({ error: 'not_an_offer' })
-      return JSON.stringify(compactOffer(a))
+      return JSON.stringify(compactOffer(a, names))
     },
     {
       name: 'get_offer',
@@ -94,13 +114,14 @@ export function makeTools(token: string, userId: string) {
   const trendingOffers = tool(
     async ({ limit }) => {
       const since = Date.now() - TRENDING_DAYS * 86_400_000
-      const recent = (await activeOffers(token))
+      const [offers, names] = await Promise.all([activeOffers(token), contracts(token)])
+      const recent = offers
         .filter(a => new Date(publishedAt(a)).getTime() >= since)
         .sort((a, b) =>
           (b.platformData?._analytics?.views ?? 0) - (a.platformData?._analytics?.views ?? 0) ||
           new Date(publishedAt(b)).getTime() - new Date(publishedAt(a)).getTime(),
         )
-      return JSON.stringify({ periodDays: TRENDING_DAYS, offers: recent.slice(0, limit).map(compactOffer) })
+      return JSON.stringify({ periodDays: TRENDING_DAYS, offers: recent.slice(0, limit).map(a => compactOffer(a, names)) })
     },
     {
       name: 'trending_offers',
