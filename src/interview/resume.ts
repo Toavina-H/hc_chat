@@ -11,7 +11,14 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 function redact(text: string, names: string[]) {
   let out = text
     .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[email]')
+    // French numbers first: caught even when other numbers follow them
     .replace(/(?:\+33\s?(?:\(0\)\s?)?|0)[1-9](?:[\s.-]?\d{2}){4}/g, '[téléphone]')
+    // any country: starts with +, 00 or 0, 8 to 15 digits (years like "2019-2023" don't start that way).
+    // One line only: a number followed by dates on the next line would go over 15 digits and stay
+    .replace(/(?:\+|\b0)[\d \t.()-]{6,}\d/g, m => {
+      const digits = m.replace(/\D/g, '').length
+      return digits >= 8 && digits <= 15 ? '[téléphone]' : m
+    })
     .replace(/https?:\/\/\S+/g, '[lien]')
   for (const name of names) out = out.replace(new RegExp(`\\b${escape(name)}\\b`, 'gi'), '[nom]')
   return out
@@ -38,13 +45,15 @@ export async function loadResume(userId: string, token: string): Promise<ResumeC
     const user = await stelace<any>(`/users/${userId}`, token)
     const names = [user.firstname, user.lastname].filter((n): n is string => typeof n === 'string' && n.length > 1)
 
-    if (!user.profileAssetId) {
+    // The platform and the app link the CV profile in metadata._resume (the top-level field is the older place)
+    const profileAssetId = user.metadata?._resume?.profileAssetId ?? user.profileAssetId
+    if (!profileAssetId) {
       if (user.metadata?._files?.resumeExpired) return empty         // deleted by the RGPD cron
       const structured = pickSafe(user.metadata?._resume, names)
       return structured ? { ...empty, available: true, structured } : empty
     }
 
-    const profile = await stelace<any>(`/assets/${user.profileAssetId}`, token)
+    const profile = await stelace<any>(`/assets/${profileAssetId}`, token)
     const files = profile.metadata?._files ?? {}
     if (!files.resume && files.resumeExpired) return empty             // deleted by the RGPD cron
 
