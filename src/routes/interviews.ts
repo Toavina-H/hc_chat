@@ -36,7 +36,7 @@ async function ownedSession(sessionId: string, userId: string) {
 // Safe to run twice (two report requests at the same time): only one report is kept
 async function finishInterview(s: Session) {
   const ctx = s.context as InterviewContext
-  const { report, tokensIn, tokensOut } = await evaluate(String(ctx.offer.title ?? ''), await loadTranscript(s.conversationId))
+  const { report, tokensIn, tokensOut } = await evaluate(ctx, await loadTranscript(s.conversationId))
   const [inserted] = await db.insert(interviewReports).values({ sessionId: s.id, ...report, tokensIn, tokensOut })
     .onConflictDoNothing({ target: interviewReports.sessionId }).returning()
   await db.update(interviewSessions).set({ phase: 'done', endedAt: new Date() })

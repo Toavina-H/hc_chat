@@ -46,7 +46,7 @@
     id: id(),
     sessionId: uuid('session_id').notNull().unique()
       .references(() => interviewSessions.id, { onDelete: 'cascade' }),
-    scores: jsonb('scores').$type<Record<string, number>>().notNull(),
+    scores: jsonb('scores').$type<Record<string, number | null>>().notNull(), // coherenceCv null without a CV
     strengths: jsonb('strengths').$type<string[]>().notNull(),
     improvements: jsonb('improvements').$type<string[]>().notNull(),
     perQuestion: jsonb('per_question')
