@@ -2,7 +2,8 @@ import { and, asc, eq, gte } from 'drizzle-orm'
 import { db } from '../db'
 import { conversations, interviewSessions } from '../db/schema'
 
-export const WEEKLY_LIMIT = 3
+// Raise it locally for tests (INTERVIEW_WEEKLY_LIMIT=100 npm run dev); production keeps the default
+export const WEEKLY_LIMIT = Number(process.env.INTERVIEW_WEEKLY_LIMIT ?? 3)
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 
 // `db` or a transaction: start re-checks the quota inside its transaction
