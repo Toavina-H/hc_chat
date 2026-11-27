@@ -19,7 +19,7 @@ function redact(text: string, names: string[]) {
       const digits = m.replace(/\D/g, '').length
       return digits >= 8 && digits <= 15 ? '[téléphone]' : m
     })
-    .replace(/https?:\/\/\S+/g, '[lien]')
+    .replace(/https?:\/\/[^\s"\\]+/g, '[lien]') // stops at a quote: pickSafe redacts JSON text
   // \b only knows a-z: a name starting or ending with an accent (Éric, Noé) needs a Unicode-aware boundary
   for (const name of names) out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${escape(name)}(?![\\p{L}\\p{N}_])`, 'giu'), '[nom]')
   return out
