@@ -20,7 +20,8 @@ function redact(text: string, names: string[]) {
       return digits >= 8 && digits <= 15 ? '[téléphone]' : m
     })
     .replace(/https?:\/\/\S+/g, '[lien]')
-  for (const name of names) out = out.replace(new RegExp(`\\b${escape(name)}\\b`, 'gi'), '[nom]')
+  // \b only knows a-z: a name starting or ending with an accent (Éric, Noé) needs a Unicode-aware boundary
+  for (const name of names) out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${escape(name)}(?![\\p{L}\\p{N}_])`, 'giu'), '[nom]')
   return out
 }
 
