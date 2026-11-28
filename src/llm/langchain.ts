@@ -4,7 +4,7 @@ import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import type { StructuredToolInterface } from '@langchain/core/tools'
 import type { ChatMessage, LlmProvider } from './types'
 
-async function makeModel(temperature = 0.3): Promise<BaseChatModel> {
+async function makeModel(temperature: number, effort: 'minimal' | 'low' | 'medium'): Promise<BaseChatModel> {
   const provider = process.env.LLM_PROVIDER ?? 'fake'
   const model = process.env.LLM_MODEL!
 
@@ -15,17 +15,17 @@ async function makeModel(temperature = 0.3): Promise<BaseChatModel> {
     }
     case 'openai': {
       const { ChatOpenAI } = await import('@langchain/openai')
-      // reasoning models (gpt-5, o-series) only accept the default temperature
-      const fixedTemperature = /^(gpt-5|o\d)/.test(model)
-      return new ChatOpenAI({ apiKey: process.env.OPENAI_API_KEY, model, ...(!fixedTemperature && { temperature }) })
+      // reasoning models (gpt-5, o-series) only accept the default temperature: their effort sets speed vs care
+      const reasoningModel = /^(gpt-5|o\d)/.test(model)
+      return new ChatOpenAI({ apiKey: process.env.OPENAI_API_KEY, model, ...(reasoningModel ? { reasoning: { effort } } : { temperature }) })
     }
     default:
       return new FakeListChatModel({ responses: ['(fake) Bonjour, je suis l’assistant HappyCab.'] })
   }
 }
 
-export const model = await makeModel()   // top-level await: works since package.json has type=module
-export const evaluatorModel = await makeModel(0) // same interview → same scores
+export const model = await makeModel(0.3, 'minimal')  // chat: simple tool calls, the candidate waits for the answer
+export const evaluatorModel = await makeModel(0, 'medium') // report: same interview → same scores, careful scoring
 console.log(`[llm] provider=${process.env.LLM_PROVIDER ?? 'fake'} model=${process.env.LLM_MODEL ?? '-'}`)
 
 const toLangchain = (m: ChatMessage): BaseMessage =>
@@ -49,7 +49,7 @@ type ToolCall = { name: string; args: unknown; result: string }
 const contentText = (c: unknown) => (typeof c === 'string' ? c : JSON.stringify(c))
 
 export async function runAgent(system: string, messages: ChatMessage[], tools: StructuredToolInterface[]) {
-  if (!model.bindTools) {                                  // fake model: no tool support
+  if (!model.bindTools) {
     const r = await langchainLlm.chat(system, messages)
     return { ...r, toolCalls: [] as ToolCall[] }
   }
@@ -69,17 +69,20 @@ export async function runAgent(system: string, messages: ChatMessage[], tools: S
       return { text: contentText(ai.content), tokensIn, tokensOut, toolCalls }
     }
 
-    for (const call of ai.tool_calls) { // run each requested tool
+    const calls = ai.tool_calls
+    const results = await Promise.all(calls.map(async call => { // run the requested tools at the same time
       const t = tools.find(t => t.name === call.name)
-      let result: string
       try {
-        result = t ? String(await t.invoke(call.args)) : JSON.stringify({ error: 'unknown_tool' })
+        return t ? String(await t.invoke(call.args)) : JSON.stringify({ error: 'unknown_tool' })
       } catch (e: any) {
-        result = JSON.stringify({ error: 'tool_failed', detail: e?.message })
+        return JSON.stringify({ error: 'tool_failed', detail: e?.message })
       }
-      toolCalls.push({ name: call.name, args: call.args, result })
-      convo.push(new ToolMessage({ content: result, tool_call_id: call.id! }))
-    }
+    }))
+    
+    calls.forEach((call, i) => {
+      toolCalls.push({ name: call.name, args: call.args, result: results[i] })
+      convo.push(new ToolMessage({ content: results[i], tool_call_id: call.id! }))
+    })
   }
 
   return { text: 'Désolé, je n’ai pas pu terminer la recherche. Pouvez-vous reformuler ?', tokensIn, tokensOut, toolCalls }

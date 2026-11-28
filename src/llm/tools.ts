@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { stelace } from '../stelace'
 
 export const OFFER_TYPE = 'typ_c3YRL1E1Ikh1kfndiIkh'
-const COMPANY_TYPE = 'typ_kvY7dVE1XR01kuTwiXR0' // spontaneous applications
+export const COMPANY_TYPE = 'typ_kvY7dVE1XR01kuTwiXR0' // spontaneous applications
 const TRENDING_DAYS = 30
 
 const ONGOING_STATUSES = ['new', 'restricted', 'custom', 'pending', 'meeting']
@@ -45,9 +45,8 @@ export function compactOffer(a: any, contracts: Record<string, string> = {}) {
   }
 }
 
-// Published offers (active and validated), like the website. Prod has ~230 of them among 11 000+
-// offers, so the 100 newest offers alone missed most of them.
-async function activeOffers(token: string) {
+// Published offers
+async function fetchActiveOffers(token: string) {
   const offers: any[] = []
   for (let page = 1; ; page++) {
     const res = await stelace<List<any> & { nbPages: number }>(
@@ -60,7 +59,17 @@ async function activeOffers(token: string) {
   return offers
 }
 
-// The contract type (CDI, CDD, Stage…) is the offer's category. Names rarely change: fetched once.
+// Published offers are the same for every candidate: kept one minute, so follow-up searches skip the ~3 Stelace pages
+const OFFERS_TTL_MS = 60_000
+let offersCache: { at: number; offers: Promise<any[]> } | null = null
+function activeOffers(token: string) {
+  if (!offersCache || Date.now() - offersCache.at > OFFERS_TTL_MS) {
+    offersCache = { at: Date.now(), offers: fetchActiveOffers(token).catch(e => { offersCache = null; throw e }) }
+  }
+  return offersCache.offers
+}
+
+// The contract type
 let contractNames: Promise<Record<string, string>> | null = null
 function contracts(token: string) {
   contractNames ??= stelace<any[]>('/categories', token)
