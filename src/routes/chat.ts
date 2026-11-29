@@ -80,8 +80,10 @@ chat.post('/', async (req, res) => {
       .orderBy(asc(messages.createdAt))
     const recent = history.slice(-MAX_HISTORY)
 
-    // run the chat
-    const out = await runAgent(SYSTEM(), recent, makeTools(req.token!, userId))
+    // run the chat, streamed as JSON lines: {text} while the model writes, then {done, conversationId, reply}
+    res.type('application/x-ndjson').flushHeaders()
+    const send = (o: object) => res.write(JSON.stringify(o) + '\n')
+    const out = await runAgent(SYSTEM(), recent, makeTools(req.token!, userId), text => send({ text }))
     out.text = plainText(out.text)
 
     console.log('[chat] tools:', JSON.stringify(out.toolCalls.map(({ name, args }) => ({ name, args }))))
@@ -103,9 +105,11 @@ chat.post('/', async (req, res) => {
       tokensIn: out.tokensIn, tokensOut: out.tokensOut,
     })
 
-    res.json({ conversationId: convId, reply: out.text })
+    send({ done: true, conversationId: convId, reply: out.text }) // cleaned by plainText: replaces the streamed text
+    res.end()
   } catch (e: any) {
     console.error('[chat]', e)
-    res.status(500).json({ error: 'chat_failed' })
+    if (!res.headersSent) return res.status(500).json({ error: 'chat_failed' })
+    res.end(JSON.stringify({ error: 'chat_failed' }) + '\n')
   }
 })

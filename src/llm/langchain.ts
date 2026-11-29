@@ -1,5 +1,5 @@
 import { FakeListChatModel } from '@langchain/core/utils/testing'
-import { SystemMessage, HumanMessage, AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages'
+import { SystemMessage, HumanMessage, AIMessage, AIMessageChunk, ToolMessage, type BaseMessage } from '@langchain/core/messages'
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import type { StructuredToolInterface } from '@langchain/core/tools'
 import type { ChatMessage, LlmProvider } from './types'
@@ -48,7 +48,8 @@ const MAX_STEPS = 5
 type ToolCall = { name: string; args: unknown; result: string }
 const contentText = (c: unknown) => (typeof c === 'string' ? c : JSON.stringify(c))
 
-export async function runAgent(system: string, messages: ChatMessage[], tools: StructuredToolInterface[]) {
+// onText receives the answer piece by piece while the model writes it
+export async function runAgent(system: string, messages: ChatMessage[], tools: StructuredToolInterface[], onText?: (text: string) => void) {
   if (!model.bindTools) {
     const r = await langchainLlm.chat(system, messages)
     return { ...r, toolCalls: [] as ToolCall[] }
@@ -60,7 +61,11 @@ export async function runAgent(system: string, messages: ChatMessage[], tools: S
   const toolCalls: ToolCall[] = []
 
   for (let step = 0; step < MAX_STEPS; step++) {
-    const ai = await bound.invoke(convo)
+    let ai = new AIMessageChunk('')
+    for await (const chunk of await bound.stream(convo)) {
+      ai = ai.concat(chunk)
+      if (typeof chunk.content === 'string' && chunk.content) onText?.(chunk.content)
+    }
     tokensIn += ai.usage_metadata?.input_tokens ?? 0
     tokensOut += ai.usage_metadata?.output_tokens ?? 0
     convo.push(ai)
