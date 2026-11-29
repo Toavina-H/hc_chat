@@ -118,8 +118,11 @@ export function attachSideband(sessionId: string, conversationId: string, callId
   rt.on('conversation.item.input_audio_transcription.completed', e => save(e.item_id, 'user', e.transcript))
   rt.on('response.output_audio_transcript.done', e => save(e.item_id, 'assistant', e.transcript))
   rt.on('response.function_call_arguments.done', e => {
+    if (e.name !== 'end_interview') return
+    // no more listening: a noise would cut the goodbye, and the app would hang up before it is heard
+    rt.send({ type: 'session.update', session: { type: 'realtime', audio: { input: { turn_detection: null } } } })
     // the app hangs up once the goodbye is played; this is the fallback if it doesn't
-    if (e.name === 'end_interview') later(END_GRACE_MS, forceEnd)
+    later(END_GRACE_MS, forceEnd)
   })
   rt.on('error', e => console.error('[voice/sideband]', sessionId, e.message))
   rt.on('conversation.item.input_audio_transcription.failed', e =>
