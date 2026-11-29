@@ -2,12 +2,12 @@ import { stelace } from '../stelace'
 
 const MAX_CHARS = 4000
 
-// Only the professional part of `_resume` goes to the AI: email, phone, birthDate, avatar, links… stay out
+// Only the professional part of resume
 const SAFE_KEYS = ['preferredJob', 'skills', 'experiences', 'education', 'languages', 'certifications'] as const
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-// Remove direct identifiers before anything goes to the AI provider
+// Remove direct identifiers
 function redact(text: string, names: string[]) {
   let out = text
     .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[email]')
@@ -29,14 +29,14 @@ function pickSafe(resume: any, names: string[]) {
   if (!resume) return null
   const picked = Object.fromEntries(SAFE_KEYS.filter(k => resume[k] != null).map(k => [k, resume[k]]))
   if (!Object.keys(picked).length) return null
-  return JSON.parse(redact(JSON.stringify(picked), names)) // experience descriptions can hold contact details too
+  return JSON.parse(redact(JSON.stringify(picked), names))
 }
 
 export type ResumeContext = {
   available: boolean
   experienceYears: number | null
-  structured: Record<string, unknown> | null // skills / education / experiences, redacted
-  rawText: string | null                     // redacted, truncated
+  structured: Record<string, unknown> | null
+  rawText: string | null
 }
 
 export async function loadResume(userId: string, token: string): Promise<ResumeContext> {
@@ -46,7 +46,6 @@ export async function loadResume(userId: string, token: string): Promise<ResumeC
     const user = await stelace<any>(`/users/${userId}`, token)
     const names = [user.firstname, user.lastname].filter((n): n is string => typeof n === 'string' && n.length > 1)
 
-    // The platform and the app link the CV profile in metadata._resume (the top-level field is the older place)
     const profileAssetId = user.metadata?._resume?.profileAssetId ?? user.profileAssetId
     if (!profileAssetId) {
       if (user.metadata?._files?.resumeExpired) return empty         // deleted by the RGPD cron

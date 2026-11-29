@@ -21,20 +21,20 @@ const ReportSchema = z.object({
     betterAnswer: z.string().describe('Exemple de meilleure réponse, 2-3 phrases'),
   })).describe('Une entrée par question, dans l’ordre'),
 })
+
 export type Report = z.infer<typeof ReportSchema>
 
 export async function evaluate(ctx: InterviewContext, transcript: ChatMessage[]) {
   const lines = transcript
     .map(m => `${m.role === 'assistant' ? 'RECRUTEUR' : 'CANDIDAT'} : ${m.content}`)
     .join('\n')
-  // includeRaw: keeps the raw reply for its token usage. A parsing failure then gives parsed = null, not an error
   const evaluator = evaluatorModel.withStructuredOutput(ReportSchema, { name: 'interview_report', includeRaw: true })
   const out = await evaluator.invoke([
     new SystemMessage(EVALUATOR_SYSTEM),
     new HumanMessage(evaluatorInput(ctx, lines)),
   ])
   const raw = out.raw
-  const parsed = out.parsed as Report | null // typed from zod's input (unknown for coerce); zod already validated it
+  const parsed = out.parsed as Report | null
   if (!parsed) throw new Error('invalid_report')
 
   const usage = (raw as AIMessageChunk).usage_metadata
