@@ -45,43 +45,45 @@ export function compactOffer(a: any, contracts: Record<string, string> = {}) {
   }
 }
 
-// Published offers
-async function fetchActiveOffers(token: string) {
-  const offers: any[] = []
-  for (let page = 1; ; page++) {
-    const res = await stelace<List<any> & { nbPages: number }>(
-      `/assets?assetTypeId=${OFFER_TYPE}&active=true&validated=true&orderBy=createdDate&order=desc&nbResultsPerPage=100&page=${page}`,
-      token,
-    )
-    offers.push(...res.results)
-    if (page >= res.nbPages) break
-  }
-  return offers
+// Published offers are public and the same for every candidate: read without a user token.
+// Page 1 gives the page count, the other pages are fetched at the same time (~2 s each)
+async function fetchActiveOffers() {
+  const page = (n: number) => stelace<List<any> & { nbPages: number }>(
+    `/assets?assetTypeId=${OFFER_TYPE}&active=true&validated=true&orderBy=createdDate&order=desc&nbResultsPerPage=100&page=${n}`,
+  )
+  const first = await page(1)
+  const rest = await Promise.all(Array.from({ length: first.nbPages - 1 }, (_, i) => page(i + 2)))
+  return [first, ...rest].flatMap(r => r.results)
 }
 
-// Published offers are the same for every candidate: kept one minute, so follow-up searches skip the ~3 Stelace pages
-const OFFERS_TTL_MS = 60_000
-let offersCache: { at: number; offers: Promise<any[]> } | null = null
-function activeOffers(token: string) {
-  if (!offersCache || Date.now() - offersCache.at > OFFERS_TTL_MS) {
-    offersCache = { at: Date.now(), offers: fetchActiveOffers(token).catch(e => { offersCache = null; throw e }) }
-  }
-  return offersCache.offers
+// Loaded when the server starts, then reloaded every 5 minutes in the background: no candidate waits for Stelace.
+// A failed reload keeps the previous list, a failed first load is retried by the next search.
+const OFFERS_RELOAD_MS = 5 * 60_000
+let published: Promise<any[]> | null = null
+function activeOffers() {
+  published ??= fetchActiveOffers().catch(e => { published = null; throw e })
+  return published
 }
+setInterval(() => fetchActiveOffers().then(
+  list => { published = Promise.resolve(list) },
+  e => console.error('[offers] reload failed, keeping the previous list:', e.message),
+), OFFERS_RELOAD_MS).unref()
 
 // The contract type
 let contractNames: Promise<Record<string, string>> | null = null
-function contracts(token: string) {
-  contractNames ??= stelace<any[]>('/categories', token)
+function contracts() {
+  contractNames ??= stelace<any[]>('/categories')
     .then(cs => Object.fromEntries(cs.map(c => [c.id, c.name])))
     .catch(e => { contractNames = null; throw e })
   return contractNames
 }
 
+Promise.all([activeOffers(), contracts()]).catch(e => console.error('[offers] first load failed:', e.message))
+
 export function makeTools(token: string, userId: string) {
   const searchOffers = tool(
     async ({ keywords, contract, city, limit }) => {
-      const [offers, names] = await Promise.all([activeOffers(token), contracts(token)])
+      const [offers, names] = await Promise.all([activeOffers(), contracts()])
 
       // Every word must appear, in any order. Only its first 6 letters count: "comptable" also finds "comptabilité"
       const words = norm(keywords).split(/[^a-z0-9]+/).filter(w => w.length > 1).map(w => w.slice(0, 6))
@@ -111,7 +113,7 @@ export function makeTools(token: string, userId: string) {
 
   const getOffer = tool(
     async ({ offerId }) => {
-      const [a, names] = await Promise.all([stelace<any>(`/assets/${offerId}`, token), contracts(token)])
+      const [a, names] = await Promise.all([stelace<any>(`/assets/${offerId}`, token), contracts()])
       if (a.assetTypeId !== OFFER_TYPE) return JSON.stringify({ error: 'not_an_offer' })
       return JSON.stringify(compactOffer(a, names))
     },
@@ -125,7 +127,7 @@ export function makeTools(token: string, userId: string) {
   const trendingOffers = tool(
     async ({ limit }) => {
       const since = Date.now() - TRENDING_DAYS * 86_400_000
-      const [offers, names] = await Promise.all([activeOffers(token), contracts(token)])
+      const [offers, names] = await Promise.all([activeOffers(), contracts()])
       const recent = offers
         .filter(a => new Date(publishedAt(a)).getTime() >= since)
         .sort((a, b) =>

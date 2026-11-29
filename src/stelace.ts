@@ -8,13 +8,14 @@ function env(name: string): string {
 const STELACE_URL = env('STELACE_API_URL')
 const STELACE_PUBLISHABLE_KEY = env('STELACE_PUBLISHABLE_API_KEY')
 
-export async function stelace<T>(path: string, userToken: string, init: RequestInit = {}): Promise<T> {
+// Without userToken, Stelace answers with public data only (e.g. published offers)
+export async function stelace<T>(path: string, userToken?: string, init: RequestInit = {}): Promise<T> {
   const r = await fetch(`${STELACE_URL}${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
       'x-api-key': STELACE_PUBLISHABLE_KEY,
-      Authorization: `Bearer ${userToken}`,
+      ...(userToken ? { Authorization: `Bearer ${userToken}` } : {}),
       ...init.headers,
     },
   })
