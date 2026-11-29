@@ -83,8 +83,8 @@ export function makeTools(token: string, userId: string) {
     async ({ keywords, contract, city, limit }) => {
       const [offers, names] = await Promise.all([activeOffers(token), contracts(token)])
 
-      // Every word must appear, in any order
-      const words = norm(keywords).split(/[^a-z0-9]+/).filter(w => w.length > 1)
+      // Every word must appear, in any order. Only its first 6 letters count: "comptable" also finds "comptabilité"
+      const words = norm(keywords).split(/[^a-z0-9]+/).filter(w => w.length > 1).map(w => w.slice(0, 6))
       const c = norm(city)
       const k = norm(contract)
       const hits = offers.filter(a => {
@@ -93,6 +93,8 @@ export function makeTools(token: string, userId: string) {
         return words.every(w => text.includes(w)) &&
           (!c || (a.locations ?? []).some((l: any) => norm(`${l.city} ${l.formated} ${l.postcode}`).includes(c)))
       })
+      const inTitle = (a: any) => words.every(w => norm(a.name).includes(w))
+      hits.sort((a, b) => Number(inTitle(b)) - Number(inTitle(a))) // offers with every word in their title first
       return JSON.stringify({ count: hits.length, offers: hits.slice(0, limit).map(a => compactOffer(a, names)) })
     },
     {
