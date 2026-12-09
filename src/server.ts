@@ -4,8 +4,6 @@ import { auth } from './auth'
 import { chat } from './routes/chat'
 import { interviews } from './routes/interviews'
 
-const x: number = 'oops'
-
 const app = express()
 app.use(express.json())
 
